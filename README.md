@@ -35,6 +35,7 @@ reproduzível.
   linhas, que operam em `X` e `y`, cache com joblib e séries temporais.
 - **Limpeza, encoding, imputação, balanceamento** em chamadas de uma linha.
 - **Feature engineering** via featuretools, gplearn e zoofs.
+- **Risco de crédito** — binning supervisionado (CART), WOE/IV e scorecard.
 - **Treino, tuning com Optuna, bootstrap, SuccessiveHalving, TrainSizing**.
 - **Tracking com MLflow** integrado, inclusive DAGsHub via `Integrator`.
 - **Plots padronizados** para comparação de modelos, calibração, SHAP, etc.
@@ -79,6 +80,54 @@ exp.run(models=["LR", "RF", "LGB"], metric="f1")
 print(exp.results)
 exp.plot_results()
 ```
+
+## 💳 Risco de crédito e scorecard
+
+O ExperionML traz um fluxo completo para concessão de crédito: binning
+supervisionado, Weight of Evidence, Information Value, métricas de
+discriminação (Gini e KS) e um motor de scorecard com tabela de pontos.
+
+```python
+from experionml import ExperionMLClassifier
+
+exp = ExperionMLClassifier(X, y=y, random_state=1)
+
+# 1. Discretiza variáveis contínuas de forma supervisionada (CART)
+exp.bin(strategy="cart", bins=5)
+
+# 2. Mantém apenas variáveis com IV acima do limite (padrão 0.02)
+exp.feature_selection(strategy="iv", threshold=0.02)
+
+# 3. Codifica as variáveis restantes em WOE
+exp.woe()
+
+# 4. Treina e compara usando métricas de crédito
+exp.run(models=["LR", "LGB"], metric=["gini", "ks"])
+
+# 5. Converte probabilidades em pontuações de crédito
+scorecard = exp.scorecard(base_score=600, base_odds=50, pdo=20)
+
+print(scorecard.summary())
+print(scorecard.points_table(woe=exp["LR"].pipeline.steps[-2][1].woe_))
+```
+
+Regra prática de interpretação do IV:
+
+| IV           | Poder preditivo               |
+| :----------- | :---------------------------- |
+| `< 0.02`     | Inútil                        |
+| `0.02 – 0.1` | Fraco                         |
+| `0.1 – 0.3`  | Médio                         |
+| `0.3 – 0.5`  | Forte                         |
+| `> 0.5`      | Suspeito (possível vazamento) |
+
+O `Scorecard` converte probabilidades em pontos seguindo a convenção do
+mercado (`Score = offset + factor · ln(odds)`), na qual pontuações mais
+altas indicam menor risco, e oferece `cutoff_from_bad_rate`,
+`decision` e `points_table`.
+
+Visualizações dedicadas: `plot_score_distribution()` e
+`plot_scorecard_points()`.
 
 ## 🧭 Arquitetura em 30 segundos
 

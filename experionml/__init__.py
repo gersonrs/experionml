@@ -7,6 +7,7 @@ from experionml.api import (
     ExperionMLModel,
     ExperionMLRegressor,
 )
+from experionml.scorecard import Scorecard
 from experionml.utils.constants import __version__
 
 
@@ -15,6 +16,7 @@ __all__ = [
     "ExperionMLForecaster",
     "ExperionMLModel",
     "ExperionMLRegressor",
+    "Scorecard",
     "__version__",
     "show_versions",
 ]

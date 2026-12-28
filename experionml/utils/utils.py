@@ -68,7 +68,6 @@ from experionml.utils.types import (
     sequence_t,
 )
 
-
 if TYPE_CHECKING:
     from optuna.study import Study
     from optuna.trial import FrozenTrial
@@ -2205,6 +2204,12 @@ def get_custom_scorer(metric: str | MetricFunction | Scorer, pos_label: PosLabel
             "mcc": matthews_corrcoef,
         }
 
+        # Scorers que exigem probabilidades/pontuações em vez de rótulos
+        probability_scorers = {
+            "ks": ks_statistic,
+            "gini": gini_coefficient,
+        }
+
         metric = metric.lower()
         if metric in get_scorer_names():
             scorer = get_scorer(metric)
@@ -2212,6 +2217,11 @@ def get_custom_scorer(metric: str | MetricFunction | Scorer, pos_label: PosLabel
             scorer = get_scorer(custom_acronyms[metric])
         elif metric in custom_scorers:
             scorer = make_scorer(custom_scorers[metric])
+        elif metric in probability_scorers:
+            scorer = make_scorer(
+                probability_scorers[metric],
+                response_method="predict_proba",
+            )
         else:
             raise ValueError(
                 f"Valor desconhecido para o parâmetro metric: {metric}. "
@@ -2914,3 +2924,68 @@ def false_negative_rate(y_true: Sequence[Int], y_pred: Sequence[Int]) -> Float:
     """Probabilidade de um positivo real ser classificado como negativo."""
     _, _, fn, tp = confusion_matrix(y_true, y_pred).ravel()
     return fn / (fn + tp)
+
+
+def ks_statistic(y_true: Sequence[Int], y_pred: Sequence[Scalar]) -> Float:
+    """Calcula a estatística Kolmogorov-Smirnov (KS) para classificação binária.
+
+    O KS é a máxima distância entre as distribuições acumuladas de
+    eventos e não-eventos ordenadas pela pontuação do modelo. É a
+    métrica de discriminação mais usada em modelos de crédito.
+
+    Parâmetros
+    ----------
+    y_true: sequence
+        Rótulos verdadeiros (0 e 1).
+
+    y_pred: sequence
+        Probabilidades ou pontuações da classe positiva.
+
+    Retorna
+    -------
+    float
+        Estatística KS, entre 0 e 1.
+
+    """
+    y_true_c = np.asarray(y_true).ravel()
+    y_pred_c = np.asarray(y_pred).ravel()
+
+    if len(np.unique(y_true_c)) < 2:
+        return 0.0
+
+    from sklearn.metrics import roc_curve
+
+    fpr, tpr, _ = roc_curve(y_true_c, y_pred_c)
+    return float(np.max(tpr - fpr))
+
+
+def gini_coefficient(y_true: Sequence[Int], y_pred: Sequence[Scalar]) -> Float:
+    """Calcula o coeficiente de Gini normalizado para classificação binária.
+
+    O Gini é definido como `2 * AUC - 1` e equivale à área entre a curva
+    ROC e a diagonal. É uma das métricas centrais na avaliação de
+    scorecards de crédito.
+
+    Parâmetros
+    ----------
+    y_true: sequence
+        Rótulos verdadeiros (0 e 1).
+
+    y_pred: sequence
+        Probabilidades ou pontuações da classe positiva.
+
+    Retorna
+    -------
+    float
+        Coeficiente de Gini, entre -1 e 1.
+
+    """
+    y_true_c = np.asarray(y_true).ravel()
+    y_pred_c = np.asarray(y_pred).ravel()
+
+    if len(np.unique(y_true_c)) < 2:
+        return 0.0
+
+    from sklearn.metrics import roc_auc_score
+
+    return float(2 * roc_auc_score(y_true_c, y_pred_c) - 1)

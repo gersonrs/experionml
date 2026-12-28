@@ -25,7 +25,6 @@ from beartype.vale import Is
 from optuna.distributions import BaseDistribution
 from sktime.forecasting.base import ForecastingHorizon
 
-
 if TYPE_CHECKING:
     from experionml.data.dataengines import DataEngine
     from experionml.utils.utils import Goal
@@ -326,6 +325,7 @@ NumericalStrats: TypeAlias = Literal[
 ]
 CategoricalStrats: TypeAlias = Literal["drop", "most_frequent"]
 DiscretizerStrats: TypeAlias = Literal["uniform", "quantile", "kmeans", "custom"]
+BinningStrats: TypeAlias = Literal["uniform", "quantile", "kmeans", "cart", "custom"]
 Bins: TypeAlias = IntLargerOne | Sequence[Scalar] | dict[str, IntLargerOne | Sequence[Scalar]]
 NormalizerStrats: TypeAlias = Literal["yeojohnson", "boxcox", "quantile"]
 PrunerStrats: TypeAlias = Literal[
@@ -341,7 +341,18 @@ Operators: TypeAlias = Literal[
     "add", "sub", "mul", "div", "abs", "sqrt", "log", "sin", "cos", "tan"
 ]
 FeatureSelectionStrats: TypeAlias = Literal[
-    "univariate", "pca", "sfm", "sfs", "rfe", "rfecv", "pso", "hho", "gwo", "dfo", "go"
+    "univariate",
+    "pca",
+    "sfm",
+    "sfs",
+    "rfe",
+    "rfecv",
+    "pso",
+    "hho",
+    "gwo",
+    "dfo",
+    "go",
+    "iv",
 ]
 FeatureSelectionSolvers: TypeAlias = (
     str

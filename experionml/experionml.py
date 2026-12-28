@@ -27,6 +27,7 @@ from experionml.basetransformer import BaseTransformer
 from experionml.data import Branch, BranchManager
 from experionml.data_cleaning import (
     Balancer,
+    Binner,
     Cleaner,
     Decomposer,
     Discretizer,
@@ -36,6 +37,7 @@ from experionml.data_cleaning import (
     Pruner,
     Scaler,
     TransformerMixin,
+    WeightOfEvidenceEncoder,
 )
 from experionml.feature_engineering import (
     FeatureExtractor,
@@ -45,6 +47,7 @@ from experionml.feature_engineering import (
 )
 from experionml.nlp import TextCleaner, TextNormalizer, Tokenizer, Vectorizer
 from experionml.plots import ExperionMLPlot
+from experionml.scorecard import Scorecard
 from experionml.training import (
     DirectClassifier,
     DirectForecaster,
@@ -59,6 +62,7 @@ from experionml.training import (
 from experionml.utils.constants import CAT_TYPES, DEFAULT_MISSING, __version__
 from experionml.utils.types import (
     Backend,
+    BinningStrats,
     Bins,
     Bool,
     CategoricalStrats,
@@ -72,6 +76,7 @@ from experionml.utils.types import (
     FeatureSelectionStrats,
     FloatLargerEqualZero,
     FloatLargerZero,
+    FloatZeroToOneExc,
     FloatZeroToOneInc,
     IndexSelector,
     Int,
@@ -2017,6 +2022,178 @@ class ExperionML(BaseRunner, ExperionMLPlot, metaclass=ABCMeta):
 
         self._add_transformer(scaler, columns=columns)
 
+    # Credit risk transformers ===================================== >>
+
+    @composed(crash, method_to_log)
+    def bin(
+        self,
+        strategy: BinningStrats = "quantile",
+        *,
+        bins: IntLargerTwo = 5,
+        custom_bins: dict[str, Sequence[Scalar]] | None = None,
+        min_samples_bin: IntLargerZero = 1,
+        **kwargs,
+    ):
+        """Agrupa variáveis numéricas em intervalos.
+
+        Diferente do método [discretize][self-discretize], oferece a
+        estratégia supervisionada `strategy="cart"`, que escolhe as
+        bordas dos bins maximizando a separação da coluna alvo. É a
+        etapa recomendada antes de aplicar [WOE][self-woe] em variáveis
+        contínuas.
+
+        Consulte a classe [Binner][] para a descrição dos parâmetros.
+
+        !!! note
+            A estratégia "cart" requer uma coluna alvo binária ou
+            categórica. Esta transformação é aplicada ao conjunto
+            completo.
+
+        !!! tip
+            Use o método [plot_distribution][] para examinar a
+            distribuição de uma coluna antes de escolher os bins.
+
+        """
+        columns = kwargs.pop("columns", None)
+        binner = Binner(
+            strategy=strategy,
+            bins=bins,
+            custom_bins=custom_bins,
+            min_samples_bin=min_samples_bin,
+            **self._prepare_kwargs(kwargs, sign(Binner)),
+        )
+
+        self._add_transformer(binner, columns=columns)
+
+    @composed(crash, method_to_log)
+    def woe(
+        self,
+        *,
+        alpha: FloatLargerEqualZero = 0.5,
+        event_label: Scalar | str | None = None,
+        max_categories: IntLargerZero | None = 50,
+        missing: str | None = "missing",
+        **kwargs,
+    ):
+        """Codifica atributos categóricos com Weight of Evidence.
+
+        Substitui cada categoria pelo seu Weight of Evidence em relação
+        ao evento (classe positiva da coluna alvo) e calcula o
+        Information Value de cada variável. É a transformação padrão em
+        modelos de crédito e scorecards.
+
+        Consulte a classe [WeightOfEvidenceEncoder][] para a descrição
+        dos parâmetros.
+
+        !!! note
+            Esta transformação requer uma coluna alvo binária e só pode
+            ser aplicada após a coluna alvo ser codificada, por exemplo
+            com o método [clean][self-clean].
+
+        !!! tip
+            Discretize variáveis numéricas com [bin][self-bin] antes de
+            aplicar o WOE. Use o atributo `iv_` do transformador para
+            avaliar o poder preditivo de cada variável.
+
+        """
+        columns = kwargs.pop("columns", None)
+        encoder = WeightOfEvidenceEncoder(
+            alpha=alpha,
+            event_label=event_label,
+            max_categories=max_categories,
+            missing=missing,
+            **self._prepare_kwargs(kwargs, sign(WeightOfEvidenceEncoder)),
+        )
+
+        encoder = self._add_transformer(encoder, columns=columns)
+        self.branch._mapping.update(encoder.mapping_)
+
+    @composed(crash, method_to_log)
+    def scorecard(
+        self,
+        model: str | int | None = None,
+        *,
+        base_score: IntLargerZero = 600,
+        base_odds: FloatLargerZero = 50,
+        pdo: IntLargerZero = 20,
+        event_label: Scalar | str = 1,
+        target_bad_rate: FloatZeroToOneExc | None = None,
+    ) -> Scorecard:
+        """Constrói um scorecard de crédito a partir de um modelo treinado.
+
+        Converte as probabilidades do modelo em pontuações de crédito
+        seguindo a convenção do mercado (`Score = offset + factor *
+        ln(odds)`), na qual pontuações mais altas indicam menor risco.
+
+        O scorecard é um objeto [Scorecard][] com os métodos
+        `score_from_proba`, `decision`, `cutoff_from_bad_rate` e
+        `points_table`.
+
+        Parâmetros
+        ----------
+        model: int, str or None, default=None
+            Modelo treinado a usar. Se None, usa o modelo com melhor
+            pontuação na métrica principal. Aceita o nome ou a posição
+            do modelo.
+
+        base_score: int, default=600
+            Pontuação de referência.
+
+        base_odds: float, default=50
+            Razão bons/maus na pontuação de referência.
+
+        pdo: int, default=20
+            Pontos necessários para dobrar as chances.
+
+        event_label: int, float or str, default=1
+            Valor da coluna alvo que representa o evento (mau pagador).
+
+        target_bad_rate: float or None, default=None
+            Taxa de maus desejada. Se fornecida, o atributo `cutoff_` é
+            calculado sobre o conjunto de teste.
+
+        Retorna
+        -------
+        Scorecard
+            Objeto com a configuração e os métodos de pontuação.
+
+        """
+        if not self._models:
+            raise PermissionError(
+                "Nenhum modelo foi treinado. Execute o método run antes de construir o scorecard."
+            )
+
+        if model is None:
+            model_c = max(self._models, key=lambda m: m._best_score())
+        else:
+            model_c = self._models[model]
+
+        scorecard = Scorecard(
+            base_score=int(base_score),
+            base_odds=float(base_odds),
+            pdo=int(pdo),
+            event_label=event_label,
+        )
+        scorecard.model_ = model_c
+
+        if target_bad_rate is not None:
+            proba = model_c._prediction(
+                self.branch.X_test.index,
+                method="predict_proba",
+            )
+            scorecard.cutoff_ = scorecard.cutoff_from_bad_rate(
+                proba.iloc[:, 1] if isinstance(proba, pd.DataFrame) else proba,
+                float(target_bad_rate),
+            )
+
+        self._log(
+            f"Scorecard criado a partir do modelo {model_c.name}: "
+            f"base_score={base_score}, base_odds={base_odds}, pdo={pdo}.",
+            1,
+        )
+
+        return scorecard
+
     # NLP transformers ============================================= >>
 
     @composed(crash, method_to_log)
@@ -2297,20 +2474,24 @@ class ExperionML(BaseRunner, ExperionMLPlot, metaclass=ABCMeta):
             * Quando a estratégia é "sfs", "rfecv" ou qualquer uma das
               [estratégias avançadas][] e nenhum scoring é especificado,
               a métrica do experionml (se existir) é usada como scoring.
+            * Quando strategy="iv", a seleção usa o Information Value
+              calculado sobre as categorias atuais. Discretize variáveis
+              numéricas com [bin][self-bin] antes. O limite mínimo pode
+              ser ajustado com `threshold` (padrão 0.02).
 
         """
         if isinstance(strategy, str):
             if strategy == "univariate" and solver is None:
                 solver = "f_classif" if self.task.is_classification else "f_regression"
             elif (
-                strategy not in ("univariate", "pca")
+                strategy not in ("univariate", "pca", "iv")
                 and isinstance(solver, str)
                 and (not solver.endswith("_class") and not solver.endswith("_reg"))
             ):
                 solver += f"_{'class' if self.task.is_classification else 'reg'}"
 
             # Se o método run foi chamado antes, usa a métrica principal
-            if strategy not in ("univariate", "pca", "sfm", "rfe"):
+            if strategy not in ("univariate", "pca", "sfm", "rfe", "iv"):
                 if self._metric and "scoring" not in kwargs:
                     kwargs["scoring"] = self._metric[0]
 

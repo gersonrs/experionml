@@ -26,7 +26,7 @@ from sklearn.utils.validation import _check_feature_names_in
 from typing_extensions import Self
 
 from experionml.basetransformer import BaseTransformer
-from experionml.data_cleaning import Scaler, TransformerMixin
+from experionml.data_cleaning import Scaler, TransformerMixin, WeightOfEvidenceEncoder
 from experionml.utils.types import (
     Bool,
     Engine,
@@ -39,6 +39,7 @@ from experionml.utils.types import (
     IntLargerZero,
     NJobs,
     Operators,
+    Pandas,
     Scalar,
     Sequence,
     Verbose,
@@ -1094,6 +1095,10 @@ class FeatureSelector(TransformerMixin):
         self._estimator: Any = None
         self._n_features: int | None = None
 
+        if self.strategy == "iv":
+            self._fit_iv(Xt, yt)
+            return self
+
         if isinstance(self.strategy, str):
             if self.strategy not in ("univariate", "pca"):
                 solver: FeatureSelectionSolvers
@@ -1438,6 +1443,70 @@ class FeatureSelector(TransformerMixin):
 
         return self
 
+    def _fit_iv(self, Xt: pd.DataFrame, yt: Pandas | None) -> None:
+        """Seleciona atributos pelo Information Value.
+
+        O Information Value é calculado tratando cada valor único das
+        colunas categóricas como uma categoria. Colunas numéricas devem
+        ser previamente discretizadas (por exemplo, com o [Binner][])
+        para que o IV seja significativo.
+
+        Parâmetros
+        ----------
+        Xt: pd.DataFrame
+            Conjunto de atributos.
+
+        yt: pd.Series or None
+            Coluna alvo binária.
+
+        """
+        if yt is None:
+            raise ValueError(
+                "Valor inválido para o parâmetro y. O valor não pode ser None para strategy='iv'."
+            )
+        if isinstance(yt, pd.DataFrame):
+            raise ValueError("A estratégia 'iv' não suporta tarefas multioutput.")
+
+        threshold = float(self.kwargs.pop("threshold", 0.02))
+        if threshold < 0:
+            raise ValueError("Valor inválido para o parâmetro threshold. O valor deve ser >= 0.")
+
+        # O IV de variáveis contínuas não tem significado estatístico: cada
+        # valor seria tratado como uma categoria independente.
+        for col in Xt.select_dtypes(include="number"):
+            if Xt[col].nunique() > 20:
+                raise ValueError(
+                    f"A variável {col} é contínua e não pode ser avaliada por IV "
+                    "diretamente. Discretize-a primeiro com o Binner, por exemplo "
+                    "experionml.bin(strategy='cart')."
+                )
+
+        encoder = WeightOfEvidenceEncoder(alpha=0.5, verbose=self.verbose)
+        encoder.fit(Xt, yt)
+
+        self.iv_ = encoder.iv_
+        self.woe_ = encoder.woe_
+        self._iv_threshold = threshold
+
+        selected = self.iv_[self.iv_ >= threshold].index.tolist()
+        if not selected:
+            self._log(
+                f" --> Nenhum atributo atingiu o IV mínimo de {threshold}. Todos serão removidos.",
+                2,
+            )
+
+        for col in Xt:
+            iv = float(self.iv_.get(col, 0.0))
+            if col not in selected:
+                self._log(
+                    f" --> Removendo o atributo {col} (IV={iv:.4f} < {threshold}).",
+                    2,
+                )
+            else:
+                self._log(f" --> Mantendo o atributo {col} (IV={iv:.4f}).", 2)
+
+        self._iv_selected = selected
+
     def get_feature_names_out(self, input_features: Sequence[str] | None = None) -> np.ndarray:
         """Obtém os nomes dos atributos de saída da transformação.
 
@@ -1469,6 +1538,17 @@ class FeatureSelector(TransformerMixin):
                     f"para as estratégias avançadas, mas recebeu {self.strategy}. "
                     "Use uma estratégia do sklearn, por exemplo, SFS, SFM ou RFE."
                 )
+        elif self.strategy == "iv":
+            return np.array(
+                [
+                    c
+                    for c in self.feature_names_in_
+                    if c in self._iv_selected
+                    and c not in self._high_variance
+                    and c not in self._low_variance
+                    and c not in self.collinear_["drop"].to_numpy()
+                ]
+            )
         else:
             return np.array(
                 [
@@ -1581,6 +1661,11 @@ class FeatureSelector(TransformerMixin):
                         )
                     else:
                         self._log(f"   --> Removendo o atributo {column}.", 2)
+                    Xt = Xt.drop(columns=column)
+
+        elif self.strategy == "iv":
+            for column in Xt:
+                if column not in self._iv_selected:
                     Xt = Xt.drop(columns=column)
 
         else:  # Estratégias avançadas
