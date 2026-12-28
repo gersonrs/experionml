@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from experionml.cleaning import (
     Balancer,
+    Binner,
     Cleaner,
     Decomposer,
     Discretizer,
@@ -20,11 +21,12 @@ from experionml.cleaning import (
     Pruner,
     Scaler,
     TransformerMixin,
+    WeightOfEvidenceEncoder,
 )
-
 
 __all__ = [
     "Balancer",
+    "Binner",
     "Cleaner",
     "Decomposer",
     "Discretizer",
@@ -34,4 +36,5 @@ __all__ = [
     "Pruner",
     "Scaler",
     "TransformerMixin",
+    "WeightOfEvidenceEncoder",
 ]
